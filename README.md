@@ -87,7 +87,21 @@ Static output is written to `dist/`. Preview locally with:
 npm run preview
 ```
 
-For GitHub Pages or GitLab Pages, publish the `dist/` folder. The Vite `base` is set to `./` so relative asset paths work from a project subdirectory.
+### GitHub Pages
+
+This repo includes a GitHub Actions workflow (`.github/workflows/deploy-pages.yml`) that builds the site and deploys `dist/` on every push to `main`.
+
+One-time setup in the GitHub UI:
+
+1. Open the repo → **Settings** → **Pages**.
+2. Under **Build and deployment** → **Source**, choose **GitHub Actions**.
+3. Push the workflow (or run it via **Actions** → **Deploy GitHub Pages** → **Run workflow**).
+
+The live site will be at:
+
+`https://johnbaums.github.io/nvis7-mapper/`
+
+Vite `base` is `./`, so asset paths work from that project subdirectory.
 
 ## Known limitations
 

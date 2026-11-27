@@ -7,7 +7,7 @@ Standalone browser map for exploring Australian Government vegetation and land-u
 
 Imagery and classifications are streamed live from official ArcGIS services. No backend, database, API key, or local raster copy is required.
 
-Live site: [https://johnbaums.github.io/nvis7-mapper/](https://johnbaums.github.io/nvis7-mapper/)
+Live site: [https://johnbaums.github.io/aus-enviro-explorer/](https://johnbaums.github.io/aus-enviro-explorer/)
 
 ## Architecture
 
@@ -109,7 +109,7 @@ The workflow in `.github/workflows/deploy-pages.yml` builds and publishes `dist/
 
 One-time setup: repo **Settings → Pages → Source → GitHub Actions**.
 
-Site URL: `https://johnbaums.github.io/nvis7-mapper/`
+Site URL: `https://johnbaums.github.io/aus-enviro-explorer/`
 
 Vite `base` is `./` so assets work from that project subdirectory.
 

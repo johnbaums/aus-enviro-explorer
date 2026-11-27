@@ -2,42 +2,49 @@ import L from 'leaflet';
 import {
   AUSTRALIA_VIEW,
   BASEMAPS,
+  COLLECTIONS,
+  DATASETS,
   DEFAULT_DATASET_ID,
-  NVIS_ATTRIBUTION,
-  NVIS_DATASETS,
-  getLegendUrl,
-  getWmsUrl,
+  GROUPS,
+  getCollection,
+  getDataset,
+  getGroup,
   type BasemapId,
-  type NvisDataset,
-} from './config';
+} from './registry';
 import {
   formatCoordinate,
   identifyAtPoint,
   type IdentifyResult,
 } from './identify';
+import { getWmsLegendUrl, loadImageServerLegendHtml } from './legend';
+import type { DatasetDefinition } from './types';
 
 const DEFAULT_OPACITY = 0.75;
 
-export class NvisMapApp {
+export class MapApp {
   private readonly map: L.Map;
   private readonly basemapLayers: Record<BasemapId, L.TileLayer>;
   private activeBasemap: BasemapId = 'osm';
-  private activeDataset: NvisDataset;
+  private activeDataset: DatasetDefinition;
   private overlay: L.TileLayer.WMS | null = null;
   private opacity = DEFAULT_OPACITY;
   private requestSeq = 0;
   private abortController: AbortController | null = null;
+  private legendAbort: AbortController | null = null;
   private popup: L.Popup;
   private readonly statusEl: HTMLElement;
   private readonly datasetSelect: HTMLSelectElement;
   private readonly basemapSelect: HTMLSelectElement;
   private readonly opacityInput: HTMLInputElement;
   private readonly opacityValue: HTMLElement;
-  private readonly legendImg: HTMLImageElement;
+  private readonly legendBody: HTMLElement;
+  private readonly datasetInfo: HTMLElement;
+  private readonly creditEl: HTMLElement;
 
   constructor(root: HTMLElement) {
-    this.activeDataset =
-      NVIS_DATASETS.find((d) => d.id === DEFAULT_DATASET_ID) ?? NVIS_DATASETS[0];
+    const initial = getDataset(DEFAULT_DATASET_ID) ?? DATASETS[0];
+    if (!initial) throw new Error('No datasets registered');
+    this.activeDataset = initial;
 
     root.innerHTML = this.buildShell();
 
@@ -49,7 +56,9 @@ export class NvisMapApp {
     this.basemapSelect = root.querySelector('#basemap-select')!;
     this.opacityInput = root.querySelector('#opacity-input')!;
     this.opacityValue = root.querySelector('#opacity-value')!;
-    this.legendImg = root.querySelector('#legend-img')!;
+    this.legendBody = root.querySelector('#legend-body')!;
+    this.datasetInfo = root.querySelector('#dataset-info')!;
+    this.creditEl = root.querySelector('#credit')!;
 
     this.map = L.map(mapEl, {
       zoomControl: false,
@@ -70,19 +79,16 @@ export class NvisMapApp {
     };
 
     this.basemapLayers[this.activeBasemap].addTo(this.map);
-    this.popup = L.popup({ maxWidth: 340, className: 'nvis-popup' });
+    this.popup = L.popup({ maxWidth: 360, className: 'explorer-popup' });
 
     this.setOverlay(this.activeDataset);
     this.bindUi();
     this.updateStatus();
+    this.updateDatasetInfo();
   }
 
   private buildShell(): string {
-    const datasetOptions = NVIS_DATASETS.map(
-      (d) =>
-        `<option value="${d.id}" ${d.id === DEFAULT_DATASET_ID ? 'selected' : ''}>${d.label}</option>`,
-    ).join('');
-
+    const datasetOptions = this.buildDatasetOptions();
     const basemapOptions = (Object.keys(BASEMAPS) as BasemapId[])
       .map(
         (id) =>
@@ -94,15 +100,15 @@ export class NvisMapApp {
       <div class="app-shell">
         <header class="top-bar">
           <div class="brand">
-            <h1>NVIS 7.0</h1>
-            <p class="tagline">National Vegetation Information System</p>
+            <h1>Australian Vegetation &amp; Land Use Explorer</h1>
+            <p class="tagline">NVIS · CLUM · streamed from official government services</p>
           </div>
           <div id="active-status" class="active-status" aria-live="polite"></div>
         </header>
 
         <aside class="control-panel" aria-label="Map controls">
           <label class="field">
-            <span>Vegetation dataset</span>
+            <span>Dataset</span>
             <select id="dataset-select">${datasetOptions}</select>
           </label>
 
@@ -116,33 +122,53 @@ export class NvisMapApp {
             <input id="opacity-input" type="range" min="10" max="100" value="${Math.round(DEFAULT_OPACITY * 100)}" />
           </label>
 
-          <p class="hint">Click the map to query the active NVIS raster cell.</p>
+          <p class="hint">Click the map to query the active raster cell.</p>
+
+          <details id="info-panel" class="info-details" open>
+            <summary>About this dataset</summary>
+            <div id="dataset-info" class="dataset-info"></div>
+          </details>
 
           <details id="legend-panel" class="legend-details">
             <summary>Legend</summary>
-            <div class="legend-body">
-              <img id="legend-img" alt="NVIS legend" />
-            </div>
+            <div id="legend-body" class="legend-body"></div>
           </details>
 
-          <p class="credit">
-            Data: Australian Government DCCEEW · NVIS Version 7.0 ·
-            <a href="https://www.dcceew.gov.au/environment/land/native-vegetation/national-vegetation-information-system" target="_blank" rel="noopener noreferrer">About NVIS</a>
-          </p>
+          <p id="credit" class="credit"></p>
         </aside>
 
-        <div id="map" role="application" aria-label="NVIS vegetation map"></div>
+        <div id="map" role="application" aria-label="Australian vegetation and land use map"></div>
       </div>
     `;
   }
 
+  private buildDatasetOptions(): string {
+    return COLLECTIONS.map((collection) => {
+      const groups = GROUPS.filter((group) => group.collectionId === collection.id);
+      return groups
+        .map((group) => {
+          const options = DATASETS.filter((dataset) => dataset.groupId === group.id)
+            .map((dataset) => {
+              // Native <select> cannot style part of an option as muted, so the
+              // product/collection version is appended with a light separator.
+              const text = `${dataset.label} · ${dataset.version}`;
+              return `<option value="${dataset.id}" ${dataset.id === DEFAULT_DATASET_ID ? 'selected' : ''}>${text}</option>`;
+            })
+            .join('');
+          return `<optgroup label="${collection.label} — ${group.label}">${options}</optgroup>`;
+        })
+        .join('');
+    }).join('');
+  }
+
   private bindUi(): void {
     this.datasetSelect.addEventListener('change', () => {
-      const next = NVIS_DATASETS.find((d) => d.id === this.datasetSelect.value);
+      const next = getDataset(this.datasetSelect.value);
       if (!next) return;
       this.activeDataset = next;
       this.setOverlay(next);
       this.updateStatus();
+      this.updateDatasetInfo();
       this.map.closePopup();
     });
 
@@ -152,7 +178,6 @@ export class NvisMapApp {
       this.map.removeLayer(this.basemapLayers[this.activeBasemap]);
       this.activeBasemap = next;
       this.basemapLayers[next].addTo(this.map);
-      // Keep overlay above the basemap.
       this.overlay?.bringToFront();
     });
 
@@ -167,38 +192,96 @@ export class NvisMapApp {
     });
   }
 
-  private setOverlay(dataset: NvisDataset): void {
+  private setOverlay(dataset: DatasetDefinition): void {
     if (this.overlay) {
       this.map.removeLayer(this.overlay);
       this.overlay = null;
     }
 
-    this.overlay = L.tileLayer.wms(getWmsUrl(dataset), {
+    this.overlay = L.tileLayer.wms(dataset.wmsUrl, {
       layers: dataset.wmsLayerName,
       format: 'image/png',
       transparent: true,
       version: '1.3.0',
       opacity: this.opacity,
-      attribution: NVIS_ATTRIBUTION,
-      // Avoid caching stale tiles when switching datasets that share a host.
-      className: `nvis-overlay nvis-${dataset.id}`,
+      attribution: dataset.attribution,
+      className: `thematic-overlay overlay-${dataset.id}`,
     });
 
     this.overlay.addTo(this.map);
-    this.legendImg.src = getLegendUrl(dataset);
-    this.legendImg.alt = `Legend for ${dataset.label}`;
+    void this.loadLegend(dataset);
+  }
+
+  private async loadLegend(dataset: DatasetDefinition): Promise<void> {
+    this.legendAbort?.abort();
+    this.legendAbort = new AbortController();
+    const signal = this.legendAbort.signal;
+
+    this.legendBody.innerHTML = '<p class="legend-empty">Loading legend…</p>';
+
+    try {
+      if (dataset.legend.type === 'wms') {
+        const url = getWmsLegendUrl(dataset);
+        this.legendBody.innerHTML = `<img src="${url}" alt="Legend for ${escapeHtml(dataset.label)}" />`;
+        return;
+      }
+
+      const html = await loadImageServerLegendHtml(dataset, signal);
+      if (!signal.aborted) {
+        this.legendBody.innerHTML = html;
+      }
+    } catch {
+      if (!signal.aborted) {
+        this.legendBody.innerHTML =
+          '<p class="legend-empty">Legend unavailable for this dataset.</p>';
+      }
+    }
   }
 
   private updateStatus(): void {
-    const temporal =
-      this.activeDataset.temporal === 'extant'
-        ? 'Extant (present-day)'
-        : 'Pre-1750 (pre-European)';
-
+    const collection = getCollection(this.activeDataset.collectionId);
     this.statusEl.innerHTML = `
-      <span class="status-pill ${this.activeDataset.temporal}">${temporal}</span>
-      <strong>${this.activeDataset.classificationLabel}</strong>
-      <span class="status-muted">${this.activeDataset.shortLabel}</span>
+      <span class="status-pill ${this.activeDataset.statusPill.className}">${escapeHtml(this.activeDataset.statusPill.text)}</span>
+      <strong>${escapeHtml(this.activeDataset.label)}</strong>
+      <span class="status-muted">${escapeHtml(this.activeDataset.version)}${collection ? ` · ${escapeHtml(collection.label)}` : ''}</span>
+    `;
+  }
+
+  private updateDatasetInfo(): void {
+    const dataset = this.activeDataset;
+    const group = getGroup(dataset.groupId);
+    const collection = getCollection(dataset.collectionId);
+
+    const limitations = dataset.limitations
+      ? `<p class="info-note"><strong>Limitations:</strong> ${escapeHtml(dataset.limitations)}</p>`
+      : '';
+    const citation = dataset.citation
+      ? `<p class="info-cite">${escapeHtml(dataset.citation)}</p>`
+      : '';
+    const metaLink = dataset.metadataUrl
+      ? `<p><a href="${escapeHtml(dataset.metadataUrl)}" target="_blank" rel="noopener noreferrer">Official dataset information</a></p>`
+      : '';
+
+    this.datasetInfo.innerHTML = `
+      <p class="info-kicker">${escapeHtml(collection?.label ?? '')}${group ? ` · ${escapeHtml(group.label)}` : ''}</p>
+      <p>${escapeHtml(dataset.description)}</p>
+      <dl class="info-meta">
+        <div><dt>Source</dt><dd>${escapeHtml(dataset.organisation)}</dd></div>
+        <div><dt>Version</dt><dd>${escapeHtml(dataset.version)}</dd></div>
+        <div><dt>Service</dt><dd>${escapeHtml(dataset.serviceType === 'mapServer' ? 'ArcGIS MapServer' : 'ArcGIS ImageServer')}</dd></div>
+      </dl>
+      ${limitations}
+      ${citation}
+      ${metaLink}
+    `;
+
+    this.creditEl.innerHTML = `
+      ${escapeHtml(dataset.attribution)}
+      ${
+        dataset.metadataUrl
+          ? ` · <a href="${escapeHtml(dataset.metadataUrl)}" target="_blank" rel="noopener noreferrer">About data</a>`
+          : ''
+      }
     `;
   }
 
@@ -226,7 +309,7 @@ export class NvisMapApp {
   private renderLoadingPopup(latlng: L.LatLng): string {
     return `
       <div class="popup-card">
-        <p class="popup-kicker">Querying ${this.activeDataset.shortLabel}</p>
+        <p class="popup-kicker">Querying ${escapeHtml(this.activeDataset.shortLabel)}</p>
         <p class="popup-loading">Retrieving raster classification…</p>
         <p class="popup-coords">${formatCoordinate(latlng.lat)}°, ${formatCoordinate(latlng.lng)}°</p>
       </div>
@@ -235,8 +318,7 @@ export class NvisMapApp {
 
   private renderResultPopup(result: IdentifyResult): string {
     const coords = `${formatCoordinate(result.lat)}°, ${formatCoordinate(result.lng)}°`;
-    const temporal =
-      result.dataset.temporal === 'extant' ? 'Extant' : 'Pre-1750';
+    const kicker = `${result.dataset.version} · ${result.dataset.shortLabel}`;
 
     if (result.status === 'error') {
       if (result.message === 'Request cancelled') {
@@ -244,7 +326,7 @@ export class NvisMapApp {
       }
       return `
         <div class="popup-card">
-          <p class="popup-kicker">${result.dataset.shortLabel}</p>
+          <p class="popup-kicker">${escapeHtml(kicker)}</p>
           <h2 class="popup-title error">Query failed</h2>
           <p>${escapeHtml(result.message)}</p>
           <p class="popup-coords">${coords}</p>
@@ -255,9 +337,9 @@ export class NvisMapApp {
     if (result.status === 'empty') {
       return `
         <div class="popup-card">
-          <p class="popup-kicker">${temporal} · ${result.dataset.classification}</p>
-          <h2 class="popup-title">No classified vegetation</h2>
-          <p class="popup-muted">No NVIS classification at this location (outside extent or NoData).</p>
+          <p class="popup-kicker">${escapeHtml(kicker)}</p>
+          <h2 class="popup-title">No data at this location</h2>
+          <p class="popup-muted">${escapeHtml(result.dataset.emptyMessage)}</p>
           <dl class="popup-fields">
             <div><dt>Dataset</dt><dd>${escapeHtml(result.dataset.label)}</dd></div>
             <div><dt>Coordinates</dt><dd>${coords}</dd></div>
@@ -266,19 +348,20 @@ export class NvisMapApp {
       `;
     }
 
-    const descriptionRow = result.description
-      ? `<div><dt>Description</dt><dd>${escapeHtml(result.description)}</dd></div>`
-      : '';
+    const fieldRows = result.fields
+      .map(
+        (field) =>
+          `<div><dt>${escapeHtml(field.label)}</dt><dd>${escapeHtml(field.value)}</dd></div>`,
+      )
+      .join('');
 
     return `
       <div class="popup-card">
-        <p class="popup-kicker">${temporal} · ${result.dataset.classification}</p>
-        <h2 class="popup-title">${escapeHtml(result.classificationName ?? 'Unknown classification')}</h2>
+        <p class="popup-kicker">${escapeHtml(kicker)}</p>
+        <h2 class="popup-title">${escapeHtml(result.title ?? 'Classification')}</h2>
         <dl class="popup-fields">
-          <div><dt>${escapeHtml(result.dataset.classificationLabel)}</dt><dd>${escapeHtml(result.classificationName ?? '—')}</dd></div>
-          ${descriptionRow}
-          <div><dt>Raster value</dt><dd>${escapeHtml(result.pixelValue ?? '—')}</dd></div>
-          <div><dt>Dataset</dt><dd>${escapeHtml(result.dataset.label)}</dd></div>
+          ${fieldRows}
+          <div><dt>Dataset</dt><dd>${escapeHtml(result.dataset.label)} (${escapeHtml(result.dataset.version)})</dd></div>
           <div><dt>Coordinates</dt><dd>${coords}</dd></div>
         </dl>
       </div>

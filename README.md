@@ -1,6 +1,13 @@
-# NVIS 7.0 Vegetation Web Map
+# Australian Vegetation & Land Use Explorer
 
-Standalone browser map for exploring Australia's **National Vegetation Information System (NVIS) Version 7.0**. Vegetation imagery and classifications are streamed live from Australian Government ArcGIS services — no backend, database, API key, or local raster copy is required.
+Standalone browser map for exploring Australian Government vegetation and land-use rasters:
+
+- **NVIS 7.0** — National Vegetation Information System (DCCEEW)
+- **CLUM 2023 v2** — Catchment Scale Land Use of Australia (ABARES / DAFF)
+
+Imagery and classifications are streamed live from official ArcGIS services. No backend, database, API key, or local raster copy is required.
+
+Live site: [https://johnbaums.github.io/nvis7-mapper/](https://johnbaums.github.io/nvis7-mapper/)
 
 ## Architecture
 
@@ -8,63 +15,79 @@ Standalone browser map for exploring Australia's **National Vegetation Informati
 | --- | --- |
 | Vite + TypeScript | Static frontend toolchain |
 | Leaflet | Map rendering, pan/zoom, popups |
-| Leaflet WMS (`L.tileLayer.wms`) | Server-rendered NVIS overlays |
-| ArcGIS REST `identify` | Click-to-query of the underlying raster cell |
+| Dataset registry (`src/registry.ts`) | Declarative catalogue of collections and layers |
+| WMS overlays | Server-rendered thematic imagery |
+| Identify adapters | MapServer (NVIS) and ImageServer (CLUM) click-to-query |
 
-The built site is a static bundle under `dist/` and can be hosted on GitHub Pages, GitLab Pages, or any static file host.
+The built site is a static bundle under `dist/` and can be hosted on GitHub Pages or any static file host.
 
-## Data sources
+### Dataset registry
 
-Base REST path:
+Datasets are declared in `src/registry.ts`. Each entry includes identity, collection/group, service URLs, service type, legend strategy, attribution, and popup field mappings.
 
-`https://gis.environment.gov.au/gispubmap/rest/services/ogc_services/`
+Adding another compatible raster is primarily a registry change plus any Identify/legend quirks for that service type.
 
-| Dataset | MapServer | WMS layer name |
+### Rendering vs identification
+
+- **Rendering** uses WMS (`L.tileLayer.wms`) for both MapServer and ImageServer sources.
+- **Identification** uses a shared `identifyAtPoint()` interface with adapters:
+  - **MapServer Identify** — returns raster attributes directly (NVIS).
+  - **ImageServer Identify** — returns a pixel value; the app then resolves classification names via the service **raster attribute table** (CLUM).
+
+## Available datasets
+
+### Vegetation — NVIS 7.0
+
+Base: `https://gis.environment.gov.au/gispubmap/`
+
+| Dataset | MapServer | WMS layer |
 | --- | --- | --- |
-| Extant MVG | `NVIS_ext_mvg/MapServer` | `NVIS_ext_mvg` |
-| Extant MVS | `NVIS_ext_mvs/MapServer` | `NVIS_ext_mvs` |
-| Pre-1750 MVG | `NVIS_pre_mvg/MapServer` | `NVIS_pre_mvg` |
-| Pre-1750 MVS | `NVIS_pre_mvs/MapServer` | `NVIS_pre_mvs` |
+| Extant MVG | `ogc_services/NVIS_ext_mvg/MapServer` | `NVIS_ext_mvg` |
+| Extant MVS | `ogc_services/NVIS_ext_mvs/MapServer` | `NVIS_ext_mvs` |
+| Pre-1750 MVG | `ogc_services/NVIS_pre_mvg/MapServer` | `NVIS_pre_mvg` |
+| Pre-1750 MVS | `ogc_services/NVIS_pre_mvs/MapServer` | `NVIS_pre_mvs` |
 
-Patterns:
+### Land use — CLUM 2023 v2
 
-- REST metadata: `{MapServer}?f=pjson`
-- Layer schema: `{MapServer}/0?f=pjson`
-- WMS: `https://gis.environment.gov.au/gispubmap/services/ogc_services/{service}/MapServer/WMSServer`
-- Identify: `{MapServer}/identify`
+Base: `https://di-daa.img.arcgis.com/arcgis/`
 
-Confirmed from live services (November 2026):
+| Dataset | ImageServer | WMS layer |
+| --- | --- | --- |
+| Secondary classification | `Land_and_vegetation/Catchment_Scale_Land_Use_Secondary/ImageServer` | `Catchment_Scale_Land_Use_Secondary` |
 
-- Each service exposes a single raster layer with **ID `0`**.
-- Map spatial reference is **EPSG:3857 / WKID 102100**.
-- WMS supports **EPSG:3857**, **EPSG:4326**, **CRS:84**, and **GetFeatureInfo**.
-- MVG attribute fields include `VALUE`, `MVG_NAME`, `MVG_COMMON_DESC`.
-- MVS attribute fields include `VALUE`, `MVS_NAME` (no common description field).
+This app exposes the official **Secondary** CLUM theme. Click-to-query still returns related ALUM Primary / Tertiary attributes from the raster attribute table where available.
+
+CLUM uses the Australian Land Use and Management (ALUM) Classification Version 8 at a nominal 50 m resolution.
+
+Official information: [CLUM 2023 update](https://www.agriculture.gov.au/abares/aclump/land-use/catchment-scale-land-use-and-commodities-update-2023) · [ABARES web mapping services](https://www.agriculture.gov.au/abares/data/web-mapping-services)
 
 ## How map rendering works
 
-1. A basemap tile layer (OpenStreetMap or Esri World Imagery) is shown underneath.
-2. The active NVIS dataset is requested as a transparent WMS PNG overlay.
-3. Only the current viewport is fetched as map images — the national raster is never downloaded into the browser.
+1. A basemap (OpenStreetMap or Esri World Imagery) is shown underneath.
+2. The active dataset is requested as a transparent WMS PNG overlay.
+3. Only the current viewport is fetched as map images.
 4. Overlay opacity is adjustable; switching datasets replaces the WMS layer.
 
 ## How click-to-query works
 
-On map click the app calls the ArcGIS REST **Identify** operation for the active dataset:
+On map click the app queries the active dataset at that location:
 
-- Click location and current map extent are projected to **EPSG:3857** (matching the service and Leaflet).
-- `imageDisplay` uses the current map pixel size.
-- `tolerance` is `0` so the query targets the raster cell under the cursor.
-- Results expose raster attributes such as `UniqueValue.Pixel Value`, `Raster.MVG_NAME` / `Raster.MVS_NAME`, and (for MVG) `Raster.MVG_COMMON_DESC`.
-- Empty Identify results (or NoData-like values) are reported as unclassified / outside extent.
-- Concurrent clicks cancel the previous request; a sequence number prevents stale responses from overwriting newer ones.
-- Requests time out after 15 seconds.
+1. Project the click and map extent to **EPSG:3857**.
+2. Call the appropriate Identify adapter.
+3. For CLUM, look up the returned pixel value in the ImageServer raster attribute table (cached per service).
+4. Render a dataset-specific popup from configured field mappings.
+5. Empty / NoData results, timeouts, network errors and stale responses are handled explicitly.
 
-WMS **GetFeatureInfo** was also verified against these services and returns equivalent attributes. Identify was preferred because extent, image size, and Web Mercator coordinates map cleanly from Leaflet's current view.
+WMS GetFeatureInfo is available on several of these services; REST Identify was preferred for consistent Web Mercator requests from Leaflet.
+
+## Legends
+
+- **NVIS** — WMS `GetLegendGraphic`.
+- **CLUM** — ArcGIS ImageServer `/legend` unique-value swatches (WMS legend requests on these services are unreliable).
 
 ## CORS
 
-The DCCEEW GIS endpoints return `Access-Control-Allow-Origin` for browser origins (verified from `localhost`). Identify and WMS image requests therefore work from a static site without a proxy. If that policy changes, a thin same-origin proxy would be required; the app itself remains static.
+Both DCCEEW and Digital Atlas ImageServer endpoints return usable CORS headers for browser origins (verified from localhost). No proxy is required for the current static architecture.
 
 ## Run locally
 
@@ -73,65 +96,59 @@ npm install
 npm run dev
 ```
 
-Open the URL printed by Vite (typically `http://localhost:5173`).
-
 ## Build and deploy
 
 ```bash
 npm run build
-```
-
-Static output is written to `dist/`. Preview locally with:
-
-```bash
 npm run preview
 ```
 
 ### GitHub Pages
 
-This repo includes a GitHub Actions workflow (`.github/workflows/deploy-pages.yml`) that builds the site and deploys `dist/` on every push to `main`.
+The workflow in `.github/workflows/deploy-pages.yml` builds and publishes `dist/` on every push to `main`.
 
-One-time setup in the GitHub UI:
+One-time setup: repo **Settings → Pages → Source → GitHub Actions**.
 
-1. Open the repo → **Settings** → **Pages**.
-2. Under **Build and deployment** → **Source**, choose **GitHub Actions**.
-3. Push the workflow (or run it via **Actions** → **Deploy GitHub Pages** → **Run workflow**).
+Site URL: `https://johnbaums.github.io/nvis7-mapper/`
 
-The live site will be at:
+Vite `base` is `./` so assets work from that project subdirectory.
 
-`https://johnbaums.github.io/nvis7-mapper/`
+## Adding a new dataset
 
-Vite `base` is `./`, so asset paths work from that project subdirectory.
+1. Confirm WMS GetCapabilities (layer name, CRS) and REST metadata (`?f=pjson`).
+2. Confirm Identify behaviour (MapServer attributes vs ImageServer pixel + RAT).
+3. Add a `DatasetDefinition` in `src/registry.ts` under the right collection/group.
+4. Set `titleKeys`, `popupFields`, attribution, limitations and legend strategy.
+5. Smoke-test rendering, click-to-query, NoData and legend loading.
+
+Do not assume commodities / vector layers fit this raster path — they need their own query approach.
 
 ## Known limitations
 
-- Classification depends on the authoritative NVIS services being available; slow or unavailable government endpoints will delay tiles or Identify responses.
-- NVIS is a 100 m national summary product compiled from jurisdiction inputs of varying date and scale — it is not a substitute for fine-scale local vegetation mapping.
-- Non-vegetation / non-native classes (e.g. cleared land, buildings) are included for cartographic completeness and should not be treated as native vegetation analyses.
-- MVS services do not expose a common-description field; popups show the subgroup name and raster value only.
-- Legend graphics are loaded from the WMS `GetLegendGraphic` operation and may be tall for MVS classes.
-- Basemap satellite tiles are Esri World Imagery (separate attribution); OSM tiles are from OpenStreetMap.
+- Depends on authoritative government services remaining available and CORS-enabled.
+- NVIS is a 100 m national summary compiled from jurisdiction inputs of varying date and scale.
+- CLUM is a mosaic of source datasets (roughly 2008–2023; scales roughly 1:5,000–1:250,000). It represents dominant land use and is **not** recommended for national land-use statistics or change analysis.
+- CLUM 2023 is a mosaic of source datasets from different years and scales, not a uniform 2023 observation.
+- MVS services do not expose a common-description field.
 
 ## Licence and attribution
 
 ### Application code
 
-This repository’s source code is released under the [MIT Licence](./LICENSE).
+Source code is released under the [MIT Licence](./LICENSE).
 
 ### NVIS data
 
-This application does **not** redistribute NVIS raster datasets. Vegetation imagery and attributes are streamed at runtime from Australian Government ArcGIS services.
+NVIS Version 7.0 data © Commonwealth of Australia (Department of Climate Change, Energy, the Environment and Water), available under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-NVIS Version 7.0 data © Commonwealth of Australia (Department of Climate Change, Energy, the Environment and Water), available under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/).
+### CLUM data
 
-Original vegetation data were contributed by Australian state and territory agencies. See the service metadata for the full acknowledgements list.
-
-This project is an independent viewer and is **not** affiliated with or endorsed by DCCEEW.
-
-Further information: [National Vegetation Information System](https://www.dcceew.gov.au/environment/land/native-vegetation/national-vegetation-information-system).
+ABARES 2024, Catchment Scale Land Use of Australia – Update December 2023 version 2, Australian Bureau of Agricultural and Resource Economics and Sciences, Canberra, June. CC BY 4.0. DOI: [10.25814/2w2p-ph98](https://doi.org/10.25814/2w2p-ph98).
 
 ### Basemaps and libraries
 
 - OpenStreetMap tiles © OpenStreetMap contributors ([ODbL](https://www.openstreetmap.org/copyright)).
-- Satellite basemap tiles © Esri and its data partners (Esri World Imagery); attribution is shown on the map.
+- Satellite basemap tiles © Esri and its data partners (Esri World Imagery).
 - [Leaflet](https://leafletjs.com/) is used under its BSD-2-Clause licence.
+
+This project is an independent viewer and is **not** affiliated with or endorsed by DCCEEW, ABARES or DAFF.

@@ -1,8 +1,8 @@
 {
   "name": "nvis7-mapper",
   "private": true,
-  "version": "1.0.0",
-  "description": "Interactive NVIS 7.0 vegetation web map using Australian Government ArcGIS services",
+  "version": "1.1.0",
+  "description": "Interactive explorer for Australian NVIS vegetation and CLUM land-use mapping",
   "license": "MIT",
   "type": "module",
   "scripts": {
